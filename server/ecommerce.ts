@@ -1,4 +1,8 @@
 import type { DeliveryStage, StoreOrder, StoreProduct } from '../lib/types';
+import {
+  isProductCustomerVisible,
+  scoreProductsMultilingual,
+} from './multilingual-search';
 import { storage } from './storage';
 
 const BIHAR_DISTRICTS = [
@@ -54,6 +58,20 @@ function normalizeProduct(raw: Record<string, unknown>, websiteUrl: string): Sto
     sizeVariants: Array.isArray(raw.sizeVariants)
       ? (raw.sizeVariants as StoreProduct['sizeVariants'])
       : undefined,
+    seoTitle: raw.seoTitle ? String(raw.seoTitle) : undefined,
+    focusKeywords: Array.isArray(raw.focusKeywords) ? raw.focusKeywords.map(String) : undefined,
+    relatedKeywords: Array.isArray(raw.relatedKeywords) ? raw.relatedKeywords.map(String) : undefined,
+    hindiKeywords: Array.isArray(raw.hindiKeywords) ? raw.hindiKeywords.map(String) : undefined,
+    englishKeywords: Array.isArray(raw.englishKeywords) ? raw.englishKeywords.map(String) : undefined,
+    hinglishKeywords: Array.isArray(raw.hinglishKeywords) ? raw.hinglishKeywords.map(String) : undefined,
+    searchSynonyms: Array.isArray(raw.searchSynonyms) ? raw.searchSynonyms.map(String) : undefined,
+    productTags: Array.isArray(raw.productTags) ? raw.productTags.map(String) : undefined,
+    specifications:
+      raw.specifications && typeof raw.specifications === 'object' && !Array.isArray(raw.specifications)
+        ? (raw.specifications as Record<string, string>)
+        : undefined,
+    isPublished: raw.isPublished !== false,
+    approvalStatus: raw.approvalStatus ? String(raw.approvalStatus) : undefined,
     createdAt:
       typeof raw.createdAt === 'string'
         ? raw.createdAt
@@ -197,6 +215,7 @@ export async function fetchLiveProducts(force = false): Promise<{
             addedNames.push(p.name);
           } else if (
             prev.price !== p.price ||
+            prev.originalPrice !== p.originalPrice ||
             prev.stockCount !== p.stockCount ||
             prev.inStock !== p.inStock ||
             prev.name !== p.name
@@ -206,10 +225,17 @@ export async function fetchLiveProducts(force = false): Promise<{
         }
       }
 
+      const catalogChanged =
+        store.productsCache.length !== products.length ||
+        addedNames.length > 0 ||
+        updatedCount > 0;
+
       store.productsCache = products;
       store.lastSyncAt = new Date().toISOString();
       lastProductsFetchAt = Date.now();
-      storage.persist();
+      if (catalogChanged) {
+        storage.persist({ skipRemoteBackup: true });
+      }
 
       if (addedNames.length > 0 || updatedCount > 0) {
         const parts: string[] = [];
@@ -278,9 +304,30 @@ export async function fetchLiveOrders(): Promise<{
     const orders = rawList.map(normalizeOrder);
 
     const store = storage.getStore();
+    const prevOrdersMap = new Map(store.ordersCache.map((o) => [o.id, o]));
+    let ordersChanged = store.ordersCache.length !== orders.length;
+    if (!ordersChanged) {
+      for (const ord of orders) {
+        const prev = prevOrdersMap.get(ord.id);
+        if (
+          !prev ||
+          prev.status !== ord.status ||
+          prev.deliveryStage !== ord.deliveryStage ||
+          prev.collectedMethod !== ord.collectedMethod ||
+          prev.collectedAmount !== ord.collectedAmount ||
+          prev.assignedAgentName !== ord.assignedAgentName
+        ) {
+          ordersChanged = true;
+          break;
+        }
+      }
+    }
+
     store.ordersCache = orders;
     store.lastSyncAt = new Date().toISOString();
-    storage.persist();
+    if (ordersChanged) {
+      storage.persist({ skipRemoteBackup: true });
+    }
 
     return { orders, source: 'live' };
   } catch (err) {
@@ -325,13 +372,13 @@ export async function searchLiveProducts(params: {
   }
 
   const scoreProducts = (list: StoreProduct[]): StoreProduct[] => {
-    const q = (params.query || '').trim().toLowerCase();
+    const q = (params.query || '').trim();
     const cat = (params.category || '').trim().toLowerCase();
     const maxPrice = params.maxPrice && params.maxPrice > 0 ? params.maxPrice : undefined;
-    const tokens = q.split(/\s+/).filter((t) => t.length > 1);
     const limit = params.limit || 6;
 
     const filtered = list.filter((p) => {
+      if (!isProductCustomerVisible(p)) return false;
       if (maxPrice && p.price > maxPrice) return false;
       if (
         cat &&
@@ -351,49 +398,17 @@ export async function searchLiveProducts(params: {
         .map((entry) => entry.p);
     }
 
-    const scored = filtered
-      .map((p, idx) => {
-        if (!q) {
-          return {
-            product: p,
-            score: p.inStock ? 2 : 1,
-            recency: getProductRecencyScore(p, idx, filtered.length),
-          };
-        }
-        const haystack = [
-          p.name,
-          p.hindiName,
-          p.category,
-          p.subcategory || '',
-          p.brand || '',
-          p.description,
-          p.sku,
-          ...(p.colorVariants?.map((c) => `${c.name} ${c.hindiName || ''}`) || []),
-        ]
-          .join(' ')
-          .toLowerCase();
+    if (!q) {
+      return [...filtered]
+        .sort((a, b) => Number(b.inStock) - Number(a.inStock))
+        .slice(0, limit);
+    }
 
-        let score = 0;
-        if (haystack.includes(q)) score += 10;
-        for (const tok of tokens) {
-          if (haystack.includes(tok)) score += 3;
-        }
-        if (score > 0 && p.inStock) score += 1;
-        return {
-          product: p,
-          score,
-          recency: getProductRecencyScore(p, idx, filtered.length),
-        };
-      })
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => {
-        if (params.sortBy === 'newest' && b.recency !== a.recency) {
-          return b.recency - a.recency;
-        }
-        return b.score - a.score;
-      });
-
-    return scored.slice(0, limit).map((s) => s.product);
+    // Use 11-language synonym + phonetic + Hinglish/Bhojpuri/Maithili/Devanagari search engine
+    return scoreProductsMultilingual(filtered, q, getProductRecencyScore, {
+      sortBy: params.sortBy,
+      limit,
+    });
   };
 
   let hits = scoreProducts(products);
@@ -778,6 +793,7 @@ export async function syncStoreAndDetectTransitions(
   const store = storage.getStore();
   const isInitialSnapshot = Object.keys(store.orderStageSnapshots).length === 0;
   const transitions: Array<{ orderId: string; from: string; to: string }> = [];
+  let snapshotsChanged = false;
 
   for (const order of ordRes.orders) {
     const prev = store.orderStageSnapshots[order.id];
@@ -786,6 +802,7 @@ export async function syncStoreAndDetectTransitions(
         deliveryStage: order.deliveryStage,
         status: order.status,
       };
+      snapshotsChanged = true;
       // Do not spam notifications for pre-existing orders on very first bootstrap
       if (!isInitialSnapshot && order.deliveryStage !== 'UNASSIGNED') {
         transitions.push({ orderId: order.id, from: 'NEW', to: order.deliveryStage });
@@ -799,6 +816,7 @@ export async function syncStoreAndDetectTransitions(
         deliveryStage: order.deliveryStage,
         status: order.status,
       };
+      snapshotsChanged = true;
       transitions.push({ orderId: order.id, from: fromStage, to: order.deliveryStage });
       if (onStageTransition && store.settings.store.autoNotifyOrderStages) {
         await onStageTransition(order, fromStage).catch(() => {});
@@ -806,7 +824,9 @@ export async function syncStoreAndDetectTransitions(
     }
   }
 
-  storage.persist();
+  if (snapshotsChanged || transitions.length > 0) {
+    storage.persist({ skipRemoteBackup: transitions.length === 0 });
+  }
   return {
     productsCount: prodRes.products.length,
     ordersCount: ordRes.orders.length,

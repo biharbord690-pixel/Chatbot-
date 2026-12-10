@@ -63,6 +63,17 @@ export interface StoreProduct {
   highlights?: string[];
   colorVariants?: ProductColorVariant[];
   sizeVariants?: ProductSizeVariant[];
+  seoTitle?: string;
+  focusKeywords?: string[];
+  relatedKeywords?: string[];
+  hindiKeywords?: string[];
+  englishKeywords?: string[];
+  hinglishKeywords?: string[];
+  searchSynonyms?: string[];
+  productTags?: string[];
+  specifications?: Record<string, string>;
+  isPublished?: boolean;
+  approvalStatus?: string;
   createdAt?: string;
   updatedAt?: string;
 }

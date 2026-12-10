@@ -408,19 +408,21 @@ export default function ChannelsView({
     }
   }, [baileys.lastConnectedAt, baileys.reconnectAttempts, onBaileysUpdate, onLogsUpdate]);
 
-  // Poll /api/whatsapp/status immediately on mount and every 2 seconds
+  // Poll fast (2.5s) only while generating/scanning QR; when connected/disconnected, Socket.IO pushes updates live so poll slowly (25s)
   useEffect(() => {
     const initialTimer = setTimeout(() => {
       void pollStatus();
     }, 0);
+    const pollMs =
+      baileys.status === 'CONNECTING' || baileys.status === 'QR_READY' ? 2500 : 25000;
     const interval = setInterval(() => {
       void pollStatus();
-    }, 2000);
+    }, pollMs);
     return () => {
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [pollStatus]);
+  }, [pollStatus, baileys.status]);
 
   async function handleGenerateQr(forceFresh: boolean) {
     setActionError(null);

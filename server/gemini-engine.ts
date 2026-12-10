@@ -256,9 +256,9 @@ function escapeRegExp(str: string): string {
 function matchKeywordQuickReply(text: string): string | null {
   const cleaned = text.trim();
   const lower = cleaned.toLowerCase();
-  // Only trigger canned FAQ quick-replies on very short pure-FAQ messages (never hijack real conversations,
-  // addresses, pincodes, or phone numbers — e.g. "pincode" contains "cod"!)
+  // Never hijack structured website WhatsApp orders, real conversations, addresses, pincodes, or phone numbers!
   if (!lower || lower.length > 45) return null;
+  if (/(उत्पाद:|डिलीवरी पता:|मूल्य:|mobile phone)/i.test(cleaned)) return null;
   if (/\d{5,}/.test(lower)) return null; // contains pincode / phone / order number -> always let Gemini handle
   const wordCount = lower.split(/\s+/).filter(Boolean).length;
   if (wordCount > 5) return null;
@@ -788,9 +788,9 @@ export async function generateAiReply(params: {
               'search_products'
             );
 
+            const website = store.settings.store.websiteUrl.replace(/\/$/, '');
             if (results.length > 0) {
               const top = results[0];
-              const website = store.settings.store.websiteUrl.replace(/\/$/, '');
               matchedProductCard = {
                 id: top.id,
                 name: top.name,
@@ -799,7 +799,7 @@ export async function generateAiReply(params: {
                 originalPrice: top.originalPrice,
                 image: top.image,
                 inStock: top.inStock,
-                url: top.slug ? `${website}/product/${top.slug}` : website,
+                url: `${website}/#product-${top.id}`,
               };
               storage.upsertSession(phone, {
                 state: 'BROWSING',
@@ -827,6 +827,7 @@ export async function generateAiReply(params: {
                 category: p.category,
                 deliveryDays: p.deliveryDays,
                 image: p.image,
+                productUrl: `${website}/#product-${p.id}`,
                 createdAt: p.createdAt,
                 colors: p.colorVariants?.map((c) => c.name) || [],
                 sizes: p.sizeVariants?.map((s) => s.label || s.size).filter(Boolean) || [],

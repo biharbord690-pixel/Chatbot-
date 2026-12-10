@@ -104,10 +104,10 @@ async function bootstrap() {
         .catch(() => {});
     }, 3000);
 
-    // Scheduled background sync for live product uploads/updates, orders & delivery stage WhatsApp alerts (every 60s)
+    // Scheduled background sync for live product uploads/updates, orders & delivery stage WhatsApp alerts (every 3 min)
     const runScheduledSync = () => {
-      const configuredMins = storage.getStore().settings.store.syncIntervalMinutes || 1;
-      const intervalMs = Math.max(60_000, Math.min(configuredMins, 2) * 60 * 1000);
+      const configuredMins = storage.getStore().settings.store.syncIntervalMinutes || 3;
+      const intervalMs = Math.max(180_000, Math.min(configuredMins, 10) * 60 * 1000);
       setTimeout(async () => {
         try {
           const prevProductCount = storage.getStore().productsCache.length;

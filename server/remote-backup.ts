@@ -1,10 +1,13 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const BAILEYS_AUTH_DIR = path.join(DATA_DIR, 'baileys_auth');
 const ROOT_FILES_TO_SYNC = ['crm_store.json', 'secrets.enc', '.vault.key'];
-const DEBOUNCE_MS = 4000;
+const URGENT_DEBOUNCE_MS = 4000;
+const ROUTINE_DEBOUNCE_MS = 30_000;
+const ROUTINE_MIN_INTERVAL_MS = 12 * 60 * 1000; // Max 1 routine backup every 12 minutes
 const REQUEST_TIMEOUT_MS = 15000;
 
 interface BackupConfig {
@@ -123,6 +126,33 @@ let inFlightPromise: Promise<boolean> | null = null;
 let pendingAfterFlight = false;
 let latestReason = 'auto';
 let remoteEndpointUnavailableUntil = 0;
+let lastUploadedHash = '';
+let lastRoutineUploadAt = 0;
+
+const URGENT_REASONS = new Set([
+  'whatsapp_connected',
+  'session_import',
+  'baileys_auth_cleared',
+  'secrets',
+  'admin_email_sync',
+  'order_placed',
+]);
+
+function isUrgentReason(reason: string): boolean {
+  return reason.startsWith('shutdown') || URGENT_REASONS.has(reason);
+}
+
+function computeFilesHash(files: Record<string, string>): string {
+  const hash = crypto.createHash('sha256');
+  const sortedKeys = Object.keys(files).sort();
+  for (const k of sortedKeys) {
+    hash.update(k);
+    hash.update(':');
+    hash.update(files[k]);
+    hash.update('\n');
+  }
+  return hash.digest('hex');
+}
 
 function parseJsonSafely(rawText: string): { ok: true; data: unknown } | { ok: false; isHtml: boolean } {
   const trimmed = rawText.trim();
@@ -151,6 +181,12 @@ async function performRemoteUpload(reason: string): Promise<boolean> {
   const files = collectDataDirSnapshot();
   const fileCount = Object.keys(files).length;
   if (fileCount === 0) return false;
+
+  // Skip identical snapshots completely (0 bytes sent)
+  const snapshotHash = computeFilesHash(files);
+  if (snapshotHash === lastUploadedHash) {
+    return true;
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -202,6 +238,8 @@ async function performRemoteUpload(reason: string): Promise<boolean> {
     }
 
     remoteEndpointUnavailableUntil = 0;
+    lastUploadedHash = snapshotHash;
+    lastRoutineUploadAt = Date.now();
     console.log(
       `[RemoteBackup] Synced ${fileCount} files to remote vault (reason: ${reason}).`
     );
@@ -360,18 +398,34 @@ export async function restoreDataDirFromRemote(): Promise<{
   }
 }
 
-export function scheduleRemoteBackup(reason = 'auto'): void {
+export function scheduleRemoteBackup(
+  reason = 'auto',
+  options?: { urgent?: boolean }
+): void {
   if (!getBackupConfig()) return;
-  latestReason = reason;
+  const urgent = Boolean(options?.urgent) || isUrgentReason(reason);
+  if (urgent || !isUrgentReason(latestReason)) {
+    latestReason = reason;
+  }
+
+  let delayMs = urgent ? URGENT_DEBOUNCE_MS : ROUTINE_DEBOUNCE_MS;
+  if (!urgent && lastRoutineUploadAt > 0) {
+    const elapsed = Date.now() - lastRoutineUploadAt;
+    if (elapsed < ROUTINE_MIN_INTERVAL_MS) {
+      delayMs = Math.max(delayMs, ROUTINE_MIN_INTERVAL_MS - elapsed);
+    }
+  }
 
   if (debounceTimer) {
+    // Do not downgrade an already imminent urgent flush
+    if (!urgent) return;
     clearTimeout(debounceTimer);
   }
 
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
     void runUploadLoop();
-  }, DEBOUNCE_MS);
+  }, delayMs);
 }
 
 export async function flushRemoteBackupNow(reason = 'flush'): Promise<boolean> {

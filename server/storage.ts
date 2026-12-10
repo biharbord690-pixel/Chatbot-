@@ -339,7 +339,7 @@ function createInitialStore(): PersistedStore {
         freeDeliveryThreshold: 499,
         deliveryFeeBelowThreshold: 40,
         autoNotifyOrderStages: true,
-        syncIntervalMinutes: 1,
+        syncIntervalMinutes: 3,
       },
       meta: {
         enabled: Boolean(metaPhoneNumberId && metaAccessToken),
@@ -460,6 +460,12 @@ class StorageManager {
         diskMutated = true;
       }
 
+      // Automatically upgrade old 1-min aggressive polling default to 3-min Render-friendly interval
+      if (!merged.settings.store.syncIntervalMinutes || merged.settings.store.syncIntervalMinutes < 3) {
+        merged.settings.store.syncIntervalMinutes = 3;
+        diskMutated = true;
+      }
+
       if (diskMutated) {
         this.writeImmediate(merged);
       }
@@ -471,6 +477,8 @@ class StorageManager {
 
   private writeInProgress = false;
   private writePending = false;
+  private pendingSkipRemote = true;
+  private pendingUrgentRemote = false;
 
   private writeImmediate(store: PersistedStore): void {
     ensureDataDir();
@@ -485,13 +493,21 @@ class StorageManager {
       return;
     }
     this.writeInProgress = true;
+    const skipRemote = this.pendingSkipRemote;
+    const urgentRemote = this.pendingUrgentRemote;
+    this.pendingSkipRemote = true;
+    this.pendingUrgentRemote = false;
     try {
       ensureDataDir();
       const tmpPath = `${STORE_FILE}.tmp`;
       const payload = JSON.stringify(this.data);
       await fs.promises.writeFile(tmpPath, payload, 'utf8');
       await fs.promises.rename(tmpPath, STORE_FILE);
-      scheduleRemoteBackup('storage');
+      if (!skipRemote) {
+        scheduleRemoteBackup(urgentRemote ? 'order_placed' : 'storage', {
+          urgent: urgentRemote,
+        });
+      }
     } catch (err) {
       console.error('[Storage] Failed to persist store:', err);
     } finally {
@@ -511,11 +527,17 @@ class StorageManager {
     this.data = this.loadFromDisk();
     this.botSentSet = new Set(this.data.botSentMessageIds || []);
     if (this.lastLoadMigratedAdmin) {
-      scheduleRemoteBackup('admin_email_sync');
+      scheduleRemoteBackup('admin_email_sync', { urgent: true });
     }
   }
 
-  public persist(): void {
+  public persist(options?: { skipRemoteBackup?: boolean; urgent?: boolean }): void {
+    if (!options?.skipRemoteBackup) {
+      this.pendingSkipRemote = false;
+    }
+    if (options?.urgent) {
+      this.pendingUrgentRemote = true;
+    }
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
     }
@@ -728,7 +750,7 @@ class StorageManager {
   public recordWhatsappOrder(orderId: string): void {
     if (orderId && !this.data.whatsappOrderIds.includes(orderId)) {
       this.data.whatsappOrderIds.unshift(orderId);
-      this.persist();
+      this.persist({ urgent: true });
     }
   }
 
